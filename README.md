@@ -1,34 +1,80 @@
 # AIiMini Plugins
 
-AIiMini 官方插件市场仓库（默认源：`1103945342/aimini-plugins`）。
+[![Validate Plugins](https://github.com/1103945342/aimini-plugins/actions/workflows/validate-pr.yml/badge.svg)](https://github.com/1103945342/aimini-plugins/actions/workflows/validate-pr.yml)
+[![Sync Plugin Index](https://github.com/1103945342/aimini-plugins/actions/workflows/sync-index.yml/badge.svg)](https://github.com/1103945342/aimini-plugins/actions/workflows/sync-index.yml)
+
+AIiMini 官方插件市场仓库（App 默认市场源：`1103945342/aimini-plugins`）。
+
+**非常欢迎大家提交插件 PR！** 无论是实用小部件、主题皮肤、工作流 Hook、斜杠命令、AI 工具还是消息通道，只要符合规范并通过 CI 自动校验，合并后就会立刻出现在 AIiMini 的插件市场中。
+
+## 已上架插件
+
+<!-- PLUGINS_TABLE_START -->
+_暂无上架插件 — 欢迎提交你的第一个插件 PR！_
+
+> 只需在 `plugins/<plugin-id>/` 下添加 `manifest.json` 和 `main.js`，合并后 CI 会自动更新本列表与 `index.json`。
+<!-- PLUGINS_TABLE_END -->
+
+## 使用 AI 技能快速创建插件
+
+仓库内置了完整的插件开发技能文档：[`skills/create-aimini-plugin/SKILL.md`](skills/create-aimini-plugin/SKILL.md)。
+
+你可以直接把该文件交给 AIiMini（或任意支持 Agent Skills 的编程助手），描述你的想法即可生成规范的 `manifest.json` 与 `main.js`：
+- 完整的 29 个规范 Hook 点与 8 个 UI 槽位
+- 原生液态玻璃 UI 节点（含 `RingTimer`、`Card`、`Pill`、`Button`、`Progress` 等）与 `WebView` 桥接
+- 自定义图标 5 种写法、配置表单 Schema、持久化存储与 `cron` 后台任务
+- 提 PR 前自检清单与安全红线
+
+## 贡献与提交 PR 流程
+
+**无需手改 `index.json` 或 `README.md`**（避免多人 PR 冲突）：
+
+1. **Fork 本仓库** 并创建新分支。
+2. 在 `plugins/<plugin-id>/` 下创建你的插件目录：
+   ```text
+   plugins/<plugin-id>/
+   ├── manifest.json     # 插件清单（必须与目录名一致）
+   ├── main.js           # 入口脚本（export function apply(ctx) {}）
+   └── icon.png          # 可选：自定义本地图片图标（≤ 512KB）
+   ```
+3. 本地运行校验脚本（纯 Python 3 标准库，装有 Node.js 时会自动做 `node --check` 语法校验）：
+   ```bash
+   python3 scripts/validate_plugins.py
+   ```
+4. 发起 Pull Request：
+   - **PR 自动校验（CI）**：自动检查目录命名、SemVer、`manifest.json` Schema、图标路径与大小、JS 语法与 `apply` 入口、禁用二进制文件及疑似泄露密钥，并在 PR 下自动回帖校验报告。
+   - **合并自动上架**：PR 合并到 `main` 后，GitHub Actions 会自动重建 `index.json` 与上方 README 插件列表。
 
 ## 目录结构
 
 ```text
 aimini-plugins/
-├── index.json                 # 插件市场索引
-└── plugins/
-    └── <plugin-id>/
-        ├── manifest.json      # 插件清单（含自定义 icon、权限、配置项）
-        ├── main.js            # 插件入口脚本
-        └── icon.png           # （可选）自定义本地图片图标
+├── .github/
+│   ├── PULL_REQUEST_TEMPLATE.md     # 插件 PR 模板
+│   └── workflows/
+│       ├── validate-pr.yml          # PR / Push 自动校验与回帖
+│       └── sync-index.yml           # 合并后自动同步 index.json 与 README
+├── plugins/                         # 社区插件目录（按 <plugin-id> 存放）
+├── scripts/
+│   └── validate_plugins.py          # 校验与索引生成脚本
+├── skills/
+│   └── create-aimini-plugin/
+│       └── SKILL.md                 # AI 创建插件技能文档
+├── index.json                       # 插件市场索引（CI 自动维护）
+└── README.md
 ```
 
 ## 自定义插件图标（`manifest.json` 的 `icon` 字段）
 
-支持以下 5 种格式：
-1. **Emoji**：例如 `"🍅"`、`"🎨"`、`"🛡️"`
+支持 5 种格式：
+1. **Emoji**：例如 `"🍅"`、`"🎨"`、`"🛡️"`（推荐）
 2. **内置图标名**：例如 `"clock"`、`"layers"`、`"tools"`、`"shield"`、`"zap"`、`"star"`、`"terminal"`、`"globe"`
-3. **相对图片路径**：例如 `"icon.png"`（安装时会自动下载保存到插件目录）
-4. **网络图片 URL**：例如 `"https://example.com/icon.png"`
+3. **相对图片路径**：例如 `"icon.png"`（≤ 512KB，安装时自动下载至插件目录）
+4. **HTTPS 网络图片**：例如 `"https://example.com/icon.png"`（不允许明文 `http://`）
 5. **Base64 Data URI**：例如 `"data:image/png;base64,..."`
 
-## 收录插件
+## 审核与安全说明
 
-| 图标 | 插件 | ID | 分类 |
-| --- | --- | --- | --- |
-| 🍅 | 番茄钟悬浮窗 | `pomodoro-overlay` | 效率小部件 |
-| 🎨 | 液态主题工坊 | `liquid-theme-studio` | 界面外观 |
-| ⚡ | Token 看板与预算熔断 | `token-budget-guard` | 效率与监控 |
-| ✨ | 消息增强与快捷指令 | `prompt-powerpack` | 对话增强 |
-| 🛡️ | 高危命令与隐私盾 | `security-shield` | 安全审计 |
+- 请遵循**最小权限原则**声明 `permissions`，尽量避免使用 `"*"`。
+- 严禁硬编码 API Key / Token / 密钥或包含可执行二进制文件（CI 会自动拦截）。
+- 若插件会访问外网（`network`）或执行命令（`shell`），请在 PR 描述中说明用途。
