@@ -33,6 +33,7 @@ ALLOWED_RUNTIMES = {"js", "node-cordis", "node", "cordis"}
 ALLOWED_PERMISSIONS = {
     "ui.slot",
     "overlay",
+    "system.overlay",
     "page",
     "theme",
     "hooks",
