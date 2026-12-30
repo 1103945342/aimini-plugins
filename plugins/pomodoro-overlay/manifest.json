@@ -1,8 +1,8 @@
 {
   "id": "pomodoro-overlay",
   "name": "番茄钟悬浮窗",
-  "version": "1.0.0",
-  "description": "全局可拖拽液态玻璃番茄钟悬浮小部件（支持折叠与系统通知）。",
+  "version": "1.1.0",
+  "description": "精致液态玻璃番茄钟：折叠/重启绝不重置、后台到点提醒、60 刻度表盘与浅深色自适应。",
   "author": "AIiMini",
   "icon": "🍅",
   "runtime": "js",
@@ -10,7 +10,8 @@
   "permissions": [
     "ui.slot",
     "overlay",
-    "commands"
+    "commands",
+    "cron"
   ],
   "configSchema": {}
 }

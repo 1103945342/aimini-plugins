@@ -6,14 +6,14 @@
     {
       "id": "pomodoro-overlay",
       "name": "番茄钟悬浮窗",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category": "效率小部件",
       "icon": "🍅",
-      "summary": "可自由拖拽的液态玻璃番茄钟，HTML/CSS/JS 环形倒计时器 + 完成系统通知。",
+      "summary": "精致液态玻璃番茄钟：折叠/重启绝不重置、后台到点提醒、60 刻度渐变表盘与浅深色自适应。",
       "highlights": [
-        "全局可拖拽悬浮窗",
-        "可折叠为小胶囊",
-        "25m 专注 / 5m 休息"
+        "折叠/重启不重置进度",
+        "60 刻度渐变表盘 + 浅深色自适应",
+        "后台到点系统通知"
       ],
       "author": "AIiMini",
       "path": "plugins/pomodoro-overlay",
