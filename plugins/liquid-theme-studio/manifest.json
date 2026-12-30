@@ -1,0 +1,17 @@
+{
+  "id": "liquid-theme-studio",
+  "name": "液态主题工坊",
+  "version": "1.0.0",
+  "description": "动态接管全 App 配色与液态玻璃扩散/折射参数，支持 5 套预设皮肤。",
+  "author": "AIiMini",
+  "icon": "🎨",
+  "runtime": "js",
+  "entry": "main.js",
+  "permissions": [
+    "theme",
+    "ui.slot",
+    "page",
+    "commands"
+  ],
+  "configSchema": {}
+}

@@ -1,0 +1,23 @@
+{
+  "id": "security-shield",
+  "name": "高危命令与隐私盾",
+  "version": "1.0.0",
+  "description": "保护工作区安全：拦截破坏性命令，并自动遮蔽读取内容中的敏感密钥。",
+  "author": "AIiMini",
+  "icon": "🛡️",
+  "runtime": "js",
+  "entry": "main.js",
+  "permissions": [
+    "hooks",
+    "commands"
+  ],
+  "configSchema": {
+    "redactSecrets": {
+      "type": "boolean",
+      "title": "自动脱敏密钥",
+      "description": "遮蔽 sk- / ghp_ 等常见密钥字面量",
+      "default": null,
+      "options": []
+    }
+  }
+}

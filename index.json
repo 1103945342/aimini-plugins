@@ -1,0 +1,92 @@
+{
+  "version": 1,
+  "name": "AIiMini Official Plugin Market",
+  "updatedAt": "2026-12-30",
+  "plugins": [
+    {
+      "id": "pomodoro-overlay",
+      "name": "番茄钟悬浮窗",
+      "version": "1.0.0",
+      "category": "效率小部件",
+      "icon": "🍅",
+      "summary": "可自由拖拽的液态玻璃番茄钟，HTML/CSS/JS 环形倒计时器 + 完成系统通知。",
+      "highlights": [
+        "全局可拖拽悬浮窗",
+        "可折叠为小胶囊",
+        "25m 专注 / 5m 休息"
+      ],
+      "author": "AIiMini",
+      "path": "plugins/pomodoro-overlay",
+      "entry": "main.js",
+      "runtime": "js"
+    },
+    {
+      "id": "liquid-theme-studio",
+      "name": "液态主题工坊",
+      "version": "1.0.0",
+      "category": "界面外观",
+      "icon": "🎨",
+      "summary": "独立全屏换肤工作台，一键切换赛博霓虹 / 樱花玻璃 / 翡翠黑客等全 App 主题色与玻璃参数。",
+      "highlights": [
+        "实时全 App 换肤",
+        "独立全屏调色页",
+        "顶栏快捷入口 + /theme"
+      ],
+      "author": "AIiMini",
+      "path": "plugins/liquid-theme-studio",
+      "entry": "main.js",
+      "runtime": "js"
+    },
+    {
+      "id": "token-budget-guard",
+      "name": "Token 看板与预算熔断",
+      "version": "1.0.0",
+      "category": "效率与监控",
+      "icon": "⚡",
+      "summary": "在输入框上方常驻液态玻璃 Token 实时胶囊，支持每日统计、超预算自动熔断与 /budget 命令。",
+      "highlights": [
+        "输入框上方液态玻璃胶囊",
+        "llm:response:after 实时记账",
+        "超预算自动阻断请求"
+      ],
+      "author": "AIiMini",
+      "path": "plugins/token-budget-guard",
+      "entry": "main.js",
+      "runtime": "js"
+    },
+    {
+      "id": "prompt-powerpack",
+      "name": "消息增强与快捷指令",
+      "version": "1.0.0",
+      "category": "对话增强",
+      "icon": "✨",
+      "summary": "在助手消息下方注入「翻译」「总结」一键按钮，并在输入框上方提供快捷指令胶囊。",
+      "highlights": [
+        "消息行注入一键翻译/总结",
+        "输入框快捷指令胶囊",
+        "直连 ctx.app.sendMessage"
+      ],
+      "author": "AIiMini",
+      "path": "plugins/prompt-powerpack",
+      "entry": "main.js",
+      "runtime": "js"
+    },
+    {
+      "id": "security-shield",
+      "name": "高危命令与隐私盾",
+      "version": "1.0.0",
+      "category": "安全审计",
+      "icon": "🛡️",
+      "summary": "拦截 rm -rf / 与 git push --force 等高危指令，并在读取文件后自动脱敏 API Key / Token。",
+      "highlights": [
+        "tool:call:before 危险拦截",
+        "file:read:after 密钥脱敏",
+        "Hook 实时追踪留痕"
+      ],
+      "author": "AIiMini",
+      "path": "plugins/security-shield",
+      "entry": "main.js",
+      "runtime": "js"
+    }
+  ]
+}
