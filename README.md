@@ -10,9 +10,9 @@ AIiMini 官方插件市场仓库（App 默认市场源：`1103945342/aimini-plug
 ## 已上架插件
 
 <!-- PLUGINS_TABLE_START -->
-_暂无上架插件 — 欢迎提交你的第一个插件 PR！_
-
-> 只需在 `plugins/<plugin-id>/` 下添加 `manifest.json` 和 `main.js`，合并后 CI 会自动更新本列表与 `index.json`。
+| 图标 | 插件 | ID | 版本 | 分类 | 作者 | 简介 |
+| :---: | --- | --- | :---: | :---: | --- | --- |
+| layers | 米栗 · 猫耳桌宠 | `mimi-cat` | `v1.6.0` | - | AiMini | 轻点摸头，双击或输入 /mili 设置，调整米栗的外观、行为、手势与气泡；显示运行状态，滚动展示思考、命令与回复内容。/mili 检查悬浮状态。 |
 <!-- PLUGINS_TABLE_END -->
 
 ## 使用 AI 技能快速创建插件
