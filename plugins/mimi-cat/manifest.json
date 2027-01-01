@@ -1,0 +1,20 @@
+{
+    "id": "mimi-cat",
+    "name": "米栗 · 猫耳桌宠",
+    "version": "1.6.0",
+    "description": "轻点摸头，双击或输入 /mili 设置，调整米栗的外观、行为、手势与气泡；显示运行状态，滚动展示思考、命令与回复内容。/mili 检查悬浮状态。",
+    "author": "AiMini",
+    "icon": "layers",
+    "runtime": "js",
+    "entry": "main.js",
+    "permissions": [
+        "system.overlay",
+        "ui.slot",
+        "commands",
+        "page",
+        "app",
+        "hooks",
+        "cron"
+    ],
+    "configSchema": {}
+}
