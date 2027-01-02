@@ -17,9 +17,9 @@ export function apply(ctx) {
       ['stretch', '偶尔伸懒腰', false], ['wave', '随机挥手', false],
       ['interval', '平均动作间隔', 60, [15, 300, 15, ' 秒']]
     ]],
-    ['手势', '手势与位置', '即使关闭手势，也能用 /mili 设置 打开面板。', [
+    ['手势', '手势与位置', '原地按住米栗 0.5 秒后松手打开菜单。本次关闭后，发送 /mili 显示 可恢复。', [
       ['tap', '轻点', 'pet', gestures], ['doubleTap', '双击', 'settings', gestures],
-      ['drag', '位置模式', 'free', modes]
+      ['drag', '位置模式', 'free', modes], ['touchThrough', '触摸穿透', false]
     ]],
     ['气泡', '互动气泡', '只显示文字，不发声。每句最多 16 字，留空不显示。', [
       ['bubbles', '显示气泡', false], ['seconds', '停留时间', 3, [1, 8, 1, ' 秒']],
@@ -71,12 +71,13 @@ export function apply(ctx) {
   const storedDp = ctx.storage.get('screenDp', 0);
   let screenDp = Number.isFinite(storedDp) && storedDp > 0 ? storedDp : 0;
   // 历史位置只能用于放置窗口，不能证明宿主恢复后的窗口仍贴边。
-  let edge = '', owner = 0, measuredWidth = 0;
+  let edge = '', owner = 0, measuredWidth = 0, rotation = 0;
+  let menuOpen = false, closed = false, dragSeq = 0;
   function side(x) {
-    if (!screenDp || !measuredWidth) return '';
+    if (!measuredWidth || screenDp <= measuredWidth) return '';
     const left = x * screenDp;
-    if (Math.abs(left) <= 5) return 'left';
-    return Math.abs(screenDp - left - measuredWidth) <= 5 ? 'right' : '';
+    if (left <= 5) return 'left';
+    return Math.abs(screenDp - measuredWidth - left) <= 5 ? 'right' : '';
   }
   const html = scene();
   const active = new Map();
@@ -149,7 +150,7 @@ reportPage();`;
 
   function sync() {
     if (until && until <= Date.now()) mood = 'idle';
-    ctx.overlay.postMessage(id, {owner, mood, endAtMs: until, prefs, edge, inBackground, box:layout(prefs)});
+    if (!closed) ctx.overlay.postMessage(id, {owner, mood, endAtMs: until, prefs, edge, rotation, dragSeq, menuOpen, inBackground, box:layout(prefs)});
   }
   function show(next) {
     const finished = next === 'done' || next === 'error';
@@ -187,23 +188,32 @@ reportPage();`;
   }
   // 当前宿主的流式片段只有 kind 和 text，不把无会话标识的片段记到任一会话里。
   let streaming = false;
-  const STALE_MS = 10 * 60 * 1000;
-  let lastHookAt = Date.now();
-  // 回合只靠 turn:end / turn:error 收尾；漏发事件时用 inactivity 超时把桌宠从思考态拉回。
+  const TOOL_MS = 35 * 60 * 1000;
+  const QUIET_MS = 10000;
+  const THINK_MS = 240000;
+  let lastEventAt = Date.now();
+  // 点「停止」后宿主不会再发 turn:end/turn:error；任何 hook 都刷新活动时间，超过静默阈值就收尾。
+  // 已经出过正文/响应（停止通常发生在这里）按 QUIET_MS 快收；纯等待模型响应用 THINK_MS。
+  // 工具执行期间（如 30 分钟的命令）不按短阈值误判。
   function sweep() {
-    if (!active.size || Date.now() - lastHookAt < STALE_MS) return;
-    ctx.log.warn('回合超过 ' + STALE_MS / 60000 + ' 分钟无事件，已复位。');
+    if (!active.size) return;
+    const now = Date.now();
+    let tool = false, output = false;
+    for (const st of active.values()) {
+      if (st.tools.length) tool = true;
+      if (st.output) output = true;
+    }
+    const limit = tool ? TOOL_MS : (output ? QUIET_MS : THINK_MS);
+    if (now - lastEventAt < limit) return;
+    ctx.log.info('回合 ' + Math.round((now - lastEventAt) / 1000) + ' 秒无事件，已复位为空闲。');
     active.clear();
     streaming = false;
     show('idle');
     pushHud(true);
   }
-  function touch() {
-    sweep();
-    lastHookAt = Date.now();
-  }
+  function touch() { lastEventAt = Date.now(); }
   try {
-    ctx.cron.schedule('stale-check', 60000, sweep, '米栗回合状态自检');
+    ctx.cron.schedule('stale-check', 10000, sweep, '米栗回合状态自检');
   } catch (err) {
     ctx.log.warn('回合状态定时自检未启用：' + err.message);
   }
@@ -240,7 +250,11 @@ reportPage();`;
   function bufferState(p) {
     const key = session(p);
     if (active.has(key)) return active.get(key);
-    if (!p || !p.sessionId) return null;
+    if (!p || !p.sessionId) {
+      // 宿主流式块不带 sessionId：只有一个活动会话时归属给它，多个会话时不猜。
+      if (active.size !== 1) return null;
+      return active.values().next().value;
+    }
     const first = active.keys().next();
     return first.done ? null : active.get(first.value);
   }
@@ -256,21 +270,24 @@ reportPage();`;
   function step(p) {
     touch();
     const key = session(p);
-    if (!active.has(key)) active.set(key, {tools:[], reply:false, reason:'', replyText:'', since: Date.now()});
+    if (!active.has(key)) active.set(key, {tools:[], reply:false, reason:'', replyText:'', output:false, since: Date.now()});
     const state = active.get(key);
     state.reply = false;
     state.reason = '';
     state.replyText = '';
+    state.output = false;
     state.since = Date.now();
     streaming = false;
     work();
     pushHud(true);
   }
   function finish(p, next) {
-    active.delete(session(p));
+    const key = p && p.sessionId ? String(p.sessionId) : '';
+    if (key && active.has(key)) active.delete(key);
+    else if (active.size === 1) active.clear();
     streaming = false;
+    touch();
     if (active.size) {
-      touch();
       work();
     } else {
       show(next);
@@ -288,6 +305,7 @@ reportPage();`;
     if (buffered) {
       if (reply) buffered.replyText = appendBuf(buffered.replyText, p.text);
       else buffered.reason = appendBuf(buffered.reason, p.text);
+      if (reply) buffered.output = true;
       pushHud(false);
     }
     if (p.sessionId) {
@@ -304,6 +322,7 @@ reportPage();`;
     const state = active.get(session(p));
     if (!state) return;
     touch();
+    state.output = true;
     if (p.content && !streaming && !state.reply && !state.tools.length) show('typing');
     state.reply = false;
     streaming = false;
@@ -314,6 +333,7 @@ reportPage();`;
     const state = active.get(session(p));
     if (!state) return;
     touch();
+    state.output = true;
     state.reply = false;
     streaming = false;
     state.tools.push(toolInfo(p));
@@ -336,7 +356,7 @@ reportPage();`;
 
   let status = '尚未收到悬浮窗渲染请求';
   ctx.registerCommand({
-    name: 'mili', description: '检查悬浮状态，/mili 设置 打开行为面板', acceptsArgs: true,
+    name: 'mili', description: '检查悬浮状态，/mili 设置 打开面板，/mili 显示 恢复米栗', acceptsArgs: true,
     run(args) {
       const arg = (Array.isArray(args) ? args.join(' ') : String(args || '')).trim();
       if (arg === '设置' || arg === 'settings') {
@@ -347,11 +367,75 @@ reportPage();`;
         ctx.overlay.requestSystemPermission();
         return '请允许 AiMini 显示在其他应用上层，返回后再发送 /mili。';
       }
+      if (closed && arg !== '显示') return '米栗本次已关闭。发送 /mili 显示 可恢复。';
+      if (closed) {
+        closed = false;
+        status = '尚未收到悬浮窗渲染请求';
+        ctx.overlay.invalidate(id);
+        return prefs.showInApp ? '已恢复米栗。' : '已恢复米栗，切到桌面或其他应用即可看到。';
+      }
       ctx.overlay.invalidate(id);
       sync();
       return '米栗 · 已授权，已请求刷新。' + status + '。若窗口已隐藏，请在通知栏点「显示」。';
     }
   });
+  function touchOptions(enabled) {
+    // Android 12+ 会拦截不透明悬浮窗下方的跨应用触摸，默认遮挡上限为 0.8。
+    return {touchThrough:enabled, windowAlpha:enabled ? 0.8 : 1};
+  }
+  function savePreferences(payload, fromMenu = false) {
+    const previous = prefs;
+    let updated = false;
+    try {
+      const data = typeof payload === 'string' ? JSON.parse(payload) : payload;
+      const next = normalize(data);
+      const tab = validTab(data.tab) ? data.tab : activeTab;
+      if (!fromMenu && tab === activeTab && fields.every(([key]) => next[key] === prefs[key])) return true;
+      const patch = {};
+      if (fromMenu || next.touchThrough !== prefs.touchThrough) Object.assign(patch, touchOptions(next.touchThrough));
+      if (next.drag !== prefs.drag) patch.draggable = next.drag === 'free';
+      if (Object.keys(patch).length) {
+        if (ctx.overlay.update(id, patch) === false) throw new Error('悬浮窗更新失败');
+        updated = true;
+      }
+      if (ctx.storage.set(settingsKey, JSON.stringify({...next, tab})) === false) throw new Error('storage');
+      activeTab = tab;
+      prefs = next;
+    } catch (err) {
+      if (updated) {
+        try {
+          if (ctx.overlay.update(id, {...touchOptions(previous.touchThrough), draggable:previous.drag === 'free'}) === false) throw new Error('悬浮窗未恢复');
+        } catch (rollback) { ctx.log.error(rollback.message); }
+      }
+      ctx.log.error('设置保存失败：' + err.message);
+      ctx.ui.toast('未保存，请重新打开米栗设置后重试。');
+      panel = null;
+      ctx.page.invalidate(pageId);
+      return false;
+    }
+    if (prefs.touchThrough) setMenu(false);
+    if (prefs.showInApp !== previous.showInApp) {
+      visiblePages.clear();
+      inBackground = true;
+      if (!prefs.showInApp) {
+        visiblePages.set(pageId, Date.now() + FRONT_HOLD);
+        applyPresence();
+      }
+      for (const slot of presenceSlots) ctx.ui.invalidate(slot);
+    }
+    const before = layout(previous), after = layout(prefs);
+    if (before.width !== after.width) {
+      edge = '';
+      measuredWidth = 0;
+    }
+    if (before.width !== after.width || before.height !== after.height) ctx.overlay.invalidate(id);
+    if (fromMenu && panel) {
+      panel = null;
+      ctx.page.invalidate(pageId);
+    }
+    sync();
+    return true;
+  }
   ctx.page.register({
     id: pageId, title: '米栗设置', icon: 'sliders',
     render() {
@@ -370,37 +454,7 @@ reportPage();`;
         panel = null;
         return;
       }
-      if (action !== 'save') return;
-      const previous = prefs;
-      try {
-        const data = typeof payload === 'string' ? JSON.parse(payload) : payload;
-        const next = normalize(data);
-        const tab = validTab(data.tab) ? data.tab : activeTab;
-        if (tab === activeTab && fields.every(([key]) => next[key] === prefs[key])) return;
-        if (ctx.storage.set(settingsKey, JSON.stringify({...next, tab})) === false) throw new Error('storage');
-        activeTab = tab;
-        prefs = next;
-      } catch (err) {
-        ctx.log.error('设置保存失败：' + err.message);
-        ctx.ui.toast('未保存，请重新打开米栗设置后重试。');
-        return;
-      }
-      if (prefs.showInApp !== previous.showInApp) {
-        visiblePages.clear();
-        inBackground = true;
-        if (!prefs.showInApp) {
-          visiblePages.set(pageId, Date.now() + FRONT_HOLD);
-          applyPresence();
-        }
-        for (const slot of presenceSlots) ctx.ui.invalidate(slot);
-      }
-      const before = layout(previous), after = layout(prefs);
-      if (before.width !== after.width) {
-        edge = '';
-        measuredWidth = 0;
-      }
-      if (before.width !== after.width || before.height !== after.height) ctx.overlay.invalidate(id);
-      sync();
+      if (action === 'save') savePreferences(payload);
     }
   });
   function layout(p) {
@@ -411,6 +465,13 @@ reportPage();`;
     const hud = rows ? Math.ceil((rows + 6) * scale) : 0;
     return {width, bubble, hud, height:Math.ceil(p.size * 14 / 13) + bubble + hud};
   }
+  function setMenu(open) {
+    if (menuOpen === open) return;
+    menuOpen = open;
+    const box = layout(prefs);
+    if (box.width < 112 || box.height < 104) ctx.overlay.invalidate(id);
+    ctx.overlay.postMessage(id, {owner, menuOpen, dragSeq});
+  }
   function originX() {
     if (!screenDp) return pos.x;
     const width = layout(prefs).width;
@@ -418,30 +479,62 @@ reportPage();`;
     const x = pos.x + (oldWidth - width) / (2 * screenDp);
     return Math.max(0, Math.min(x, 1 - width / screenDp));
   }
-  // 窗口拖动权限只在注册时读取，运行中再次 register 会让宿主重启悬浮窗服务（Android 16 会抛 FGS 超时），
-  // 因此位置模式切换仍需重新启用插件，不能在运行中重建窗口。
-  // 设置面板要显示的是注册时生效的模式，不是已保存待生效的 prefs.drag。
-  const appliedDrag = prefs.drag;
+  function screenSpan(data) {
+    const w = data.screenWidth ?? data.screenDp, h = data.screenHeight;
+    if (!Number.isFinite(w) || w <= 0) return 0;
+    if (!Number.isFinite(h) || h <= 0) return w;
+    // 旋转时屏幕方向与宽高可能不同步；悬浮窗自身的宽高比不代表设备方向。
+    if (data.orientation === 'landscape') return Math.max(w, h);
+    if (data.orientation === 'portrait') return Math.min(w, h);
+    return w;
+  }
   function registerOverlay() {
     ctx.overlay.register({
       id, title: '米栗', scope: 'system',
       x: originX(), y: pos.y,
       frameless: true, draggable: prefs.drag !== 'lock', collapsible: false, snapToEdge: false,
+      ignoreTransparentDrag: true, ...touchOptions(prefs.touchThrough),
       render() {
+        if (closed) return null;
         if (status === '尚未收到悬浮窗渲染请求') {
           status = '已请求渲染，等待画面回执';
           ctx.log.info(status);
         }
         const box = layout(prefs);
+        if (menuOpen) {
+          box.width = Math.max(112, box.width);
+          box.height = Math.max(104, box.height);
+        }
         return {type:'WebView', heightDp:box.height, props:{widthDp:box.width, transparent:true}, html};
       },
       onAction(action, data) {
-        if (action === 'release' && data && data.view === owner) {
+        if (closed) return;
+        if (action === 'menu' || action === 'closePet' || action === 'touchThrough') {
+          if (!owner || !data || data.view !== owner || data.rotation !== rotation) return;
+          if (action === 'menu') {
+            if (data.open && data.dragSeq !== dragSeq) return;
+            setMenu(data.open === true);
+          } else if (action === 'touchThrough') {
+            if (menuOpen && savePreferences({...prefs, touchThrough:true}, true)) {
+              ctx.ui.toast('已开启触摸穿透。可从通知栏解锁，或在 /mili 设置 → 手势 中关闭。');
+            }
+          } else if (menuOpen) {
+            closed = true;
+            menuOpen = false;
+            edge = '';
+            owner = measuredWidth = 0;
+            ctx.overlay.postMessage(id, {owner});
+            ctx.overlay.invalidate(id);
+            ctx.ui.toast('米栗本次已关闭，发送 /mili 显示 可恢复。');
+          }
+        } else if (action === 'release' && data && data.view === owner) {
           owner = 0;
           edge = '';
           ctx.overlay.postMessage(id, {owner});
         } else if (action === 'checkView' && data) {
-          ctx.overlay.postMessage(id, {owner});
+          // 浮窗页每 4 秒一次心跳；ctx.cron 在部分宿主版本里不回调，靠心跳驱动超时复位。
+          sweep();
+          ctx.overlay.postMessage(id, {owner, dragSeq});
         } else if (action === 'paint' && data) {
           if (!Number.isFinite(data.view) || data.view <= 0) return;
           // 新页面首次回执直接接管；旧页面以后每帧都被排斥，不能再靠续期压住新页面。
@@ -449,14 +542,16 @@ reportPage();`;
             ctx.overlay.postMessage(id, {owner});
             return;
           }
-          if (owner !== data.view || screenDp !== data.screenDp || measuredWidth !== data.width) edge = '';
+          const nextRotation = data.rotation || 0;
+          if (owner === data.view && nextRotation < rotation) return;
+          const span = screenSpan(data);
+          if (owner !== data.view || rotation !== nextRotation || screenDp !== span || measuredWidth !== data.width) edge = '';
           owner = data.view;
+          rotation = nextRotation;
           measuredWidth = Number.isFinite(data.width) && data.width > 0 ? data.width : 0;
-          if (Number.isFinite(data.screenDp) && data.screenDp > 0 && data.screenDp !== screenDp) {
-            screenDp = data.screenDp;
-            ctx.storage.set('screenDp', screenDp);
-          }
-          status = '最近画面回执：' + data.width + ' × ' + data.height + '，视口高度 ' + data.viewport + '，' + data.visible;
+          if (span && span !== screenDp) ctx.storage.set('screenDp', span);
+          screenDp = span;
+          status = '最近画面回执：' + data.width + ' × ' + data.height + '，屏宽 ' + screenDp + '，视口高度 ' + data.viewport + '，' + data.visible;
           ctx.log.info(status);
           sync();
           pushHud(true);
@@ -469,16 +564,19 @@ reportPage();`;
           ctx.app.bringToFront();
           if (action === 'settings') openSettings();
           if (action === 'fresh') ctx.app.newSession();
-        } else if (action === 'dragStart' && appliedDrag === 'free') {
-          edge = '';
-          ctx.overlay.postMessage(id, {edge});
-        } else if (action === 'dragEnd' && appliedDrag === 'free' && data) {
-          if (![data.x, data.y].every(v => Number.isFinite(v) && v >= 0 && v <= 1)) return;
-          pos = {x:data.x, y:data.y};
-          edge = side(data.x);
-          ctx.storage.set('pos', {...pos, edge, width:measuredWidth || layout(prefs).width});
-          ctx.log.info('位置回执：x=' + data.x + ' y=' + data.y + ' → ' + (edge || '自由'));
-          ctx.overlay.postMessage(id, {edge});
+        } else if ((action === 'dragStart' || action === 'dragEnd') && prefs.drag === 'free') {
+          // 原生拖动可能只回传 dragEnd，且菜单请求可能比它更晚到达。
+          dragSeq++;
+          setMenu(false);
+          if (action === 'dragStart') {
+            edge = '';
+          } else if (data && [data.x, data.y].every(v => Number.isFinite(v) && v >= 0 && v <= 1)) {
+            pos = {x:data.x, y:data.y};
+            edge = side(data.x);
+            ctx.storage.set('pos', {...pos, edge, width:measuredWidth || layout(prefs).width});
+            ctx.log.info('位置回执：x=' + data.x + '，屏宽=' + screenDp + '，窗宽=' + measuredWidth + ' → ' + (edge || '自由'));
+          }
+          ctx.overlay.postMessage(id, {edge, rotation, dragSeq, menuOpen});
         }
       }
     });
@@ -516,13 +614,10 @@ function action(id,data){
   catch(e){find('small').textContent='未连接插件，请重新打开面板。';return false}
 }
 function notice(){
-  const current=${encode(appliedDrag)};
-  const names=${encode(modes)};
-  const pending=values.drag!==current;
   const mode=find('#mode');
-  mode.hidden=!pending && !find('#drag');
-  mode.textContent='当前生效：'+names[current]+(pending?'。已保存「'+names[values.drag]+'」，请在「设置 → 插件」重新启用米栗后生效。':'。系统窗口只在创建时读取拖动权限，切换后需重新启用米栗。');
-  find('small').textContent=pending?'已保存，位置模式尚未切换':'更改自动保存';
+  mode.hidden=!find('#drag');
+  mode.textContent=values.touchThrough?'米栗可见，触摸传给下方应用。关闭此开关可恢复互动，也可在通知栏点「解锁」。':'透明留白不能拖动。开启触摸穿透后，整个悬浮窗都不接收触摸。';
+  find('small').textContent='更改自动保存';
 }
 function save(){
   const data={...values,tab};
@@ -594,7 +689,19 @@ html,body,button,svg{width:100%;height:auto;margin:0;padding:0;border:0;overflow
 svg{aspect-ratio:156 / 168}
 body{display:flex;justify-content:center;-webkit-text-size-adjust:100%}
 button{position:relative;touch-action:manipulation;outline:0;flex:none;width:var(--width);padding-top:var(--space)}
+body>button,button>svg{pointer-events:none}
 button>svg{width:var(--size);margin:auto}
+#mirror{pointer-events:visiblePainted}
+#bubble:not(:empty),#status.on,#ticker.on{pointer-events:auto}
+#status *,#ticker *{pointer-events:none}
+#petMenu{display:none;position:fixed;inset:0;align-items:center;justify-content:center;touch-action:manipulation}
+.menuOpen>button{visibility:hidden}
+.menuOpen #petMenu{display:flex}
+#petMenu>div{width:min(100%,136px);padding:3px;border:1px solid #c9b7d7;border-radius:16px;background:#fffafd;box-shadow:inset 0 0 0 1px white;font:600 14px/1.2 system-ui,sans-serif;text-align:center;color:#432e53}
+#petMenu button{width:100%;height:32px;padding:0;border-radius:12px;font:inherit;color:inherit}
+#petMenu #closePet{background:#f5e4ec;color:#8b3456}
+#petMenu button:active{background:#e8deef;filter:brightness(.94)}
+#petMenu #passTouch{color:#604487}
 .left button>svg{margin-left:0}.right button>svg{margin-right:0}
 body.pending,body.away{visibility:hidden;pointer-events:none}
 body.pending *,body.away *{animation-play-state:paused!important}
@@ -812,8 +919,12 @@ body.pending *,body.away *{animation-play-state:paused!important}
  <path d="M-1 130L3 131M-1 134L2 135" stroke="#cb827e" stroke-width="1.6"/>
  <path fill="#fff3de" stroke-width="2.6" d="M21 123Q13 128 13 140L21 145Q22 134 30 127Q28 123 21 123Z"/>
  <path d="M20 131L24 133M18 136L21 138" stroke="#e5c6b1" stroke-width="1.6"/>
-</g></g></svg></button><script>
+</g></g></svg></button>
+<div id="petMenu" role="dialog" aria-label="米栗快捷菜单" data-aimini-no-drag><div>
+<button id="closePet">本次关闭</button><button id="passTouch">触摸穿透</button><button id="cancelMenu">取消</button>
+</div></div><script>
 const cat = document.querySelector('button');
+const petMenu = document.getElementById('petMenu');
 const bubble = document.getElementById('bubble');
 const statusEl = document.getElementById('status');
 const statusText = document.getElementById('statusText');
@@ -822,7 +933,7 @@ const tickTrack = document.getElementById('tickTrack');
 let prefs = ${encode(prefs)}, task = 'idle', until = 0, action = '', paused = false;
 const working = ['thinking','reading','typing'];
 let napTimer, moveTimer, actionTimer, bubbleTimer, taskTimer, tapTimer, holdUntil = 0;
-let dock = '', press, box = ${encode(layout(prefs))};
+let dock = '', press, longTimer, menuTimer, menuOpen = false, dragSeq = 0, box = ${encode(layout(prefs))};
 function resize(size) {
   cat.style.setProperty('--size', size+'px');
   cat.style.setProperty('--width', box.width+'px');
@@ -852,17 +963,77 @@ function visibility(inBackground) {
   const hide = !prefs.showInApp && !inBackground;
   if (document.body.classList.contains('away') === hide) return;
   document.body.classList.toggle('away', hide);
-  if (hide) stopTick();
+  if (hide) { cancelInput(); stopTick(); }
   else applyHud();
 }
 
-cat.addEventListener('pointerdown',e=>{press={x:e.screenX,y:e.screenY}});
-cat.addEventListener('pointermove',e=>{
-  if (press && '${prefs.drag}' === 'free' && dock && Math.hypot(e.screenX-press.x,e.screenY-press.y)>6) dockAt('');
+function release() {
+  clearTimeout(longTimer);
+  press = null;
+}
+function cancelInput() {
+  release();
+  clearTimeout(tapTimer);
+  tapTimer = null;
+}
+function requestMenu(open) {
+  if (connected && !detached) window.Aimini.action('menu', {view,rotation,dragSeq,open});
+}
+function showMenu(open) {
+  if (menuOpen === open) return;
+  menuOpen = open;
+  cancelInput();
+  clearTimeout(menuTimer);
+  document.body.classList.toggle('menuOpen',open);
+  if (open) menuTimer = setTimeout(() => requestMenu(false), 10000);
+}
+petMenu.onclick = e => { if (e.target === petMenu) requestMenu(false); };
+document.getElementById('cancelMenu').onclick = () => requestMenu(false);
+document.getElementById('closePet').onclick = () => {
+  if (menuOpen && !detached) window.Aimini.action('closePet', {view,rotation});
+};
+document.getElementById('passTouch').onclick = () => {
+  if (menuOpen && !detached) window.Aimini.action('touchThrough', {view,rotation});
+};
+function hitContent(x,y) {
+  if (menuOpen || paused || detached || document.body.classList.contains('pending') || document.body.classList.contains('away')) return false;
+  const hit = document.elementFromPoint(x,y);
+  if (!hit || hit === cat || !cat.contains(hit)) return false;
+  for (let el=hit; el && el!==cat; el=el.parentElement) {
+    if (getComputedStyle(el).opacity === '0') return false;
+  }
+  return true;
+}
+function moved(e) {
+  return Math.hypot(e.screenX-press.x,e.screenY-press.y)>6 || Math.hypot(e.clientX-press.cx,e.clientY-press.cy)>6;
+}
+cat.oncontextmenu = e => e.preventDefault();
+cat.addEventListener('pointerdown',e=>{
+  if (!e.isPrimary || e.button !== 0 || menuOpen || paused || detached) {release();return}
+  if (!hitContent(e.clientX,e.clientY)) return;
+  const second = !!tapTimer;
+  cancelInput();
+  press = {id:e.pointerId,x:e.screenX,y:e.screenY,cx:e.clientX,cy:e.clientY,start:e.timeStamp,second};
+  cat.setPointerCapture(e.pointerId);
 });
-function release(){press=null}
-cat.addEventListener('pointercancel',release);
-cat.addEventListener('pointerup',release);
+cat.addEventListener('pointermove',e=>{
+  if (!press || press.id !== e.pointerId || !moved(e)) return;
+  cancelInput();
+  if (prefs.drag === 'free' && dock) dockAt('');
+});
+cat.addEventListener('pointercancel',cancelInput);
+cat.addEventListener('lostpointercapture',e=>{
+  if (e.target === cat && press && press.id === e.pointerId) release();
+});
+cat.addEventListener('pointerup',e=>{
+  if (!press || press.id !== e.pointerId) return;
+  if (moved(e)) { cancelInput(); return; }
+  const {start,second} = press;
+  release();
+  // 给同一次松手的原生拖动回执留出时间；只在抬手后确认长按。
+  if (e.timeStamp-start >= 500) longTimer = setTimeout(() => requestMenu(true),80);
+  else tap(second);
+});
 function say(text) {
   clearTimeout(bubbleTimer);
   bubble.textContent = !dock && prefs.bubbles && text ? text.trim() : '';
@@ -965,7 +1136,7 @@ function applyMood(data) {
   const next = data.endAtMs && data.endAtMs <= now ? 'idle' : data.mood;
   if (data.prefs) prefs = data.prefs;
   resize(prefs.size);
-  cat.style.opacity = prefs.opacity / 100;
+  cat.style.opacity = Math.min(1, prefs.opacity / (prefs.touchThrough ? 80 : 100));
   cat.classList.toggle('stillTail', !prefs.tail);
   cat.classList.toggle('stillEyes', !prefs.blink);
   cat.classList.toggle('stillEars', !prefs.ears);
@@ -995,6 +1166,13 @@ function applyMood(data) {
 const view = Date.now() * 1000 + Math.floor(Math.random() * 1000);
 function newer(a, b) { return Number(a) > Number(b); }
 let connected = false, detached = false, lastAck = 0, retry;
+let rotation = 0, lastScreenWidth = 0, lastScreenHeight = 0, lastOrientation = '';
+function screenType() {
+  return screen.orientation && screen.orientation.type || '';
+}
+function screenChanged() {
+  return lastScreenWidth !== screen.width || lastScreenHeight !== screen.height || lastOrientation !== screenType();
+}
 function report() {
   clearTimeout(retry);
   if (detached || paused) return;
@@ -1004,10 +1182,15 @@ function report() {
   }
   if (!connected) {
     window.Aimini.onMessage(receive);
+    if (typeof window.Aimini.setHitTester === 'function') window.Aimini.setHitTester(hitContent);
     connected = true;
   }
   const r = cat.getBoundingClientRect();
-  window.Aimini.action('paint', {view,width:Math.round(r.width),height:Math.round(r.height),viewport:window.innerHeight,screenDp:screen.width,visible:document.visibilityState});
+  lastScreenWidth = screen.width;
+  lastScreenHeight = screen.height;
+  lastOrientation = screenType();
+  window.Aimini.action('paint', {view,rotation,width:Math.round(r.width),height:Math.round(r.height),viewport:window.innerHeight,
+    orientation:lastOrientation.split('-')[0],screenWidth:lastScreenWidth,screenHeight:lastScreenHeight,visible:document.visibilityState});
 }
 function receive(data) {
   if (!data || detached) return;
@@ -1021,9 +1204,15 @@ function receive(data) {
     lastAck = Date.now();
     document.body.classList.remove('pending');
   }
+  if (data.dragSeq !== undefined) {
+    if (data.dragSeq < dragSeq) return;
+    if (data.dragSeq !== dragSeq) cancelInput();
+    dragSeq = data.dragSeq;
+  }
   const resized = data.box && data.box.width !== box.width;
   if (data.box) box = data.box;
-  if (typeof data.edge==='string') dockAt(data.edge);
+  if (typeof data.menuOpen==='boolean') showMenu(data.menuOpen);
+  if (typeof data.edge==='string' && (data.rotation || 0) === rotation) dockAt(data.edge);
   if (data.mood) applyMood(data);
   if (typeof data.inBackground==='boolean') visibility(data.inBackground);
   if (data.hud) { hud = data.hud; applyHud(); }
@@ -1034,6 +1223,8 @@ applyMood({mood:'idle'});
 visibility(false);
 window.addEventListener('pagehide', () => {
   detached = true;
+  cancelInput();
+  clearTimeout(menuTimer);
   clearTimeout(retry);
   document.body.classList.add('pending');
   stopTick();
@@ -1049,17 +1240,30 @@ setInterval(() => {
   if (Date.now() - lastAck >= 8000) {
     document.body.classList.add('pending');
     report();
-  } else window.Aimini.action('checkView', {view});
+  } else if (screenChanged()) report();
+  else window.Aimini.action('checkView', {view});
 }, 4000);
 window.addEventListener('aimini:visibility', e => {
   paused = e.detail.visible === false;
   cat.classList.toggle('paused', paused);
-  if (paused) {stopIdle();stopTick();clearTimeout(tapTimer);tapTimer=null;return}
+  if (paused) {cancelInput();stopIdle();stopTick();if (menuOpen) requestMenu(false);return}
   if (action !== 'nap') idle();
   applyHud();
   requestAnimationFrame(report);
 });
-window.addEventListener('orientationchange',()=>{dockAt('');setTimeout(report,350)});
+function rotate() {
+  if (detached) return;
+  cancelInput();
+  if (menuOpen) requestMenu(false);
+  const current = ++rotation;
+  dockAt('');
+  report();
+  for (const delay of [350, 850]) setTimeout(() => {
+    if (current === rotation && screenChanged()) report();
+  }, delay);
+}
+if (screen.orientation && screen.orientation.addEventListener) screen.orientation.addEventListener('change', rotate);
+else window.addEventListener('orientationchange', rotate);
 requestAnimationFrame(() => requestAnimationFrame(report));
 function gesture(kind) {
   if (kind === 'settings') window.Aimini.action('settings', {});
@@ -1068,16 +1272,17 @@ function gesture(kind) {
   else if (kind === 'nap') { if (!dock) animate('nap'); }
   else if (!dock && kind !== 'none') animate(kind);
 }
-cat.onclick = () => {
+cat.onclick = e => { if (e.detail === 0 && !menuOpen) tap(); };
+function tap(second) {
   if (action === 'nap') {action='';draw()}
   idle();
   if (prefs.doubleTap === 'none') return gesture(prefs.tap);
-  if (tapTimer) {
+  if (second || tapTimer) {
     clearTimeout(tapTimer);
     tapTimer = null;
     gesture(prefs.doubleTap);
   } else tapTimer = setTimeout(() => {tapTimer=null;gesture(prefs.tap)}, 300);
-};
+}
 </script></body></html>`;
   }
 }
