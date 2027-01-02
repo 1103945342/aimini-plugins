@@ -70,14 +70,14 @@ export function apply(ctx) {
     ? {x: storedPos.x, y: storedPos.y} : {x: 0.42, y: 0.34};
   const storedDp = ctx.storage.get('screenDp', 0);
   let screenDp = Number.isFinite(storedDp) && storedDp > 0 ? storedDp : 0;
-  // 宿主回传的是窗口左沿占屏宽的比例，右侧贴边还要扣掉桌宠自身宽度。
+  // 历史位置只能用于放置窗口，不能证明宿主恢复后的窗口仍贴边。
+  let edge = '', owner = 0, measuredWidth = 0;
   function side(x) {
-    if (!Number.isFinite(x)) return '';
-    if (x <= 0.01) return 'left';
-    if (screenDp > 0) return (1 - x) * screenDp - prefs.size <= 10 ? 'right' : '';
-    return x >= 0.99 ? 'right' : '';
+    if (!screenDp || !measuredWidth) return '';
+    const left = x * screenDp;
+    if (Math.abs(left) <= 5) return 'left';
+    return Math.abs(screenDp - left - measuredWidth) <= 5 ? 'right' : '';
   }
-  let edge = side(pos.x);
   const html = scene();
   const active = new Map();
   const storedUntil = ctx.storage.get('endAtMs', 0);
@@ -86,34 +86,58 @@ export function apply(ctx) {
   let mood = until > Date.now() && ['idle','thinking','reading','typing','done','error'].includes(storedMood) ? storedMood : 'idle';
 
   const presenceSlots = ['global.overlay', 'chat.input.above'];
-  const visiblePages = new Set();
-  // 未收到回执、页面卸载或计时器被限速都不能证明 AiMini 已退到后台。
-  let inBackground = false;
-  function presence(source, action) {
-    if (prefs.showInApp) return;
-    if (action === 'front') visiblePages.add(source);
-    else if (action === 'away' || action === 'detach') visiblePages.delete(source);
-    else return;
-    if (action === 'detach') return;
-    const background = !visiblePages.size;
+  // 前台租约按来源记到期时间：任一监视页漏发 away/timeout 后都会自然过期，
+  // 不会像永久的 visiblePages 集合那样把 AiMini 永远当成前台而把米栗一直藏住。
+  const visiblePages = new Map();
+  const FRONT_HOLD = 8000, DETACH_HOLD = 1500;
+  let inBackground = true;
+  function foreground() {
+    const now = Date.now();
+    for (const [source, deadline] of visiblePages) if (deadline <= now) visiblePages.delete(source);
+    return visiblePages.size > 0;
+  }
+  function applyPresence() {
+    const background = !foreground();
     if (background === inBackground) return;
     inBackground = background;
     ctx.log.info('应用内显示已关闭 · ' + (background ? '后台显示' : '前台隐藏'));
     ctx.overlay.postMessage(id, {inBackground});
   }
-  const monitor = `let retry;
+  function beat() {
+    applyPresence();
+    // 消息可能丢失：周期重发当前可见性，让桌宠自动纠正残留的隐藏状态。
+    ctx.overlay.postMessage(id, {inBackground});
+  }
+  function presence(source, action) {
+    if (action === 'front') {
+      if (prefs.showInApp) return;
+      visiblePages.set(source, Date.now() + FRONT_HOLD);
+    } else if (action === 'away') {
+      // 任一个监视页报后台就说明整个应用已不可见，立刻清掉其余来源，不必等它们各自的租约过期。
+      visiblePages.clear();
+      applyPresence();
+      return;
+    } else if (action === 'detach') {
+      // 页面卸载可能是前台重建（短暂保留，避免闪一下桌宠），也可能是后台回收。
+      if (visiblePages.has(source)) visiblePages.set(source, Math.min(visiblePages.get(source), Date.now() + DETACH_HOLD));
+    } else return;
+    applyPresence();
+  }
+  const monitor = `let retry, pulse;
 function reportPage(){
   clearTimeout(retry);
+  clearTimeout(pulse);
   if(!window.Aimini || typeof window.Aimini.action!=='function'){
     retry=setTimeout(reportPage,300);
     return;
   }
   window.Aimini.action(document.hidden?'away':'front',{});
+  if(!document.hidden) pulse=setTimeout(reportPage,3000);
 }
 document.addEventListener('visibilitychange',reportPage);
 window.addEventListener('pageshow',reportPage);
 window.addEventListener('focus',reportPage);
-window.addEventListener('pagehide',()=>{clearTimeout(retry);if(window.Aimini)window.Aimini.action('detach',{})});
+window.addEventListener('pagehide',()=>{clearTimeout(retry);clearTimeout(pulse);if(window.Aimini)window.Aimini.action('detach',{})});
 reportPage();`;
   for (const slot of presenceSlots) {
     ctx.registerUiSlot(slot, () => prefs.showInApp ? null : {
@@ -121,12 +145,12 @@ reportPage();`;
       html:'<!doctype html><body style="margin:0;overflow:hidden"><script>'+monitor+'</script></body>'
     }, action => presence(slot, action));
   }
+  ctx.cron.schedule('presence-check', 10000, beat, '米栗前后台状态自检');
 
   function sync() {
     if (until && until <= Date.now()) mood = 'idle';
-    ctx.overlay.postMessage(id, {mood, endAtMs: until, prefs, edge, inBackground});
+    ctx.overlay.postMessage(id, {owner, mood, endAtMs: until, prefs, edge, inBackground, box:layout(prefs)});
   }
-
   function show(next) {
     const finished = next === 'done' || next === 'error';
     if (mood === next && !finished) return;
@@ -363,29 +387,36 @@ reportPage();`;
       }
       if (prefs.showInApp !== previous.showInApp) {
         visiblePages.clear();
-        if (!prefs.showInApp) visiblePages.add(pageId);
-        inBackground = false;
+        inBackground = true;
+        if (!prefs.showInApp) {
+          visiblePages.set(pageId, Date.now() + FRONT_HOLD);
+          applyPresence();
+        }
         for (const slot of presenceSlots) ctx.ui.invalidate(slot);
       }
-      if (prefs.size !== previous.size) edge = side(pos.x);
-      if (prefs.size !== previous.size || prefs.bubbles !== previous.bubbles || prefs.status !== previous.status || prefs.ticker !== previous.ticker) ctx.overlay.invalidate(id);
+      const before = layout(previous), after = layout(prefs);
+      if (before.width !== after.width) {
+        edge = '';
+        measuredWidth = 0;
+      }
+      if (before.width !== after.width || before.height !== after.height) ctx.overlay.invalidate(id);
       sync();
     }
   });
-  // 与场景内 resize() 保持一致：气泡区 + 状态/滚动区的高度。
-  function topSpace(size, p) {
-    const bubble = p.bubbles ? Math.ceil(size * .34) : 0;
-    const rows = (p.status ? 22 : 0) + (p.ticker ? 22 : 0) + (p.status && p.ticker ? 2 : 0);
-    return bubble + (rows ? Math.ceil(size * rows / 156) : 0);
+  function layout(p) {
+    const width = p.status || p.ticker || p.bubbles ? Math.max(120, p.size) : p.size;
+    const scale = width / 156;
+    const bubble = p.bubbles ? Math.ceil(66 * scale) : 0;
+    const rows = (p.status ? 28 : 0) + (p.ticker ? 30 : 0) + (p.status && p.ticker ? 4 : 0);
+    const hud = rows ? Math.ceil((rows + 6) * scale) : 0;
+    return {width, bubble, hud, height:Math.ceil(p.size * 14 / 13) + bubble + hud};
   }
-  // 宿主坐标是窗口左沿占屏宽的比例；右侧贴边要按桌宠宽度反推左沿，不能直接给 1。
   function originX() {
-    if (edge === 'left') return 0;
-    if (edge === 'right') {
-      const width = screenDp > 0 ? screenDp : 360;
-      return Math.max(0, 1 - prefs.size / width);
-    }
-    return pos.x;
+    if (!screenDp) return pos.x;
+    const width = layout(prefs).width;
+    const oldWidth = storedPos && Number.isFinite(storedPos.width) ? storedPos.width : prefs.size;
+    const x = pos.x + (oldWidth - width) / (2 * screenDp);
+    return Math.max(0, Math.min(x, 1 - width / screenDp));
   }
   // 窗口拖动权限只在注册时读取，运行中再次 register 会让宿主重启悬浮窗服务（Android 16 会抛 FGS 超时），
   // 因此位置模式切换仍需重新启用插件，不能在运行中重建窗口。
@@ -401,32 +432,51 @@ reportPage();`;
           status = '已请求渲染，等待画面回执';
           ctx.log.info(status);
         }
-        const space = topSpace(prefs.size, prefs);
-        return {type:'WebView', heightDp:Math.round(prefs.size * 14 / 13) + space, props:{widthDp:prefs.size, transparent:true}, html};
+        const box = layout(prefs);
+        return {type:'WebView', heightDp:box.height, props:{widthDp:box.width, transparent:true}, html};
       },
       onAction(action, data) {
-        if (action === 'paint' && data) {
+        if (action === 'release' && data && data.view === owner) {
+          owner = 0;
+          edge = '';
+          ctx.overlay.postMessage(id, {owner});
+        } else if (action === 'checkView' && data) {
+          ctx.overlay.postMessage(id, {owner});
+        } else if (action === 'paint' && data) {
+          if (!Number.isFinite(data.view) || data.view <= 0) return;
+          // 新页面首次回执直接接管；旧页面以后每帧都被排斥，不能再靠续期压住新页面。
+          if (data.view < owner) {
+            ctx.overlay.postMessage(id, {owner});
+            return;
+          }
+          if (owner !== data.view || screenDp !== data.screenDp || measuredWidth !== data.width) edge = '';
+          owner = data.view;
+          measuredWidth = Number.isFinite(data.width) && data.width > 0 ? data.width : 0;
           if (Number.isFinite(data.screenDp) && data.screenDp > 0 && data.screenDp !== screenDp) {
             screenDp = data.screenDp;
             ctx.storage.set('screenDp', screenDp);
-            edge = side(pos.x);
           }
           status = '最近画面回执：' + data.width + ' × ' + data.height + '，视口高度 ' + data.viewport + '，' + data.visible;
           ctx.log.info(status);
           sync();
+          pushHud(true);
         } else if (action === 'settings' || action === 'app' || action === 'fresh') {
-          inBackground = false;
-          ctx.overlay.postMessage(id, {inBackground});
+          if (!prefs.showInApp) {
+            visiblePages.set(id, Date.now() + FRONT_HOLD);
+            visiblePages.set(pageId, Date.now() + FRONT_HOLD);
+            applyPresence();
+          }
           ctx.app.bringToFront();
           if (action === 'settings') openSettings();
           if (action === 'fresh') ctx.app.newSession();
-        } else if (action === 'dragStart' && prefs.drag === 'free') {
+        } else if (action === 'dragStart' && appliedDrag === 'free') {
           edge = '';
           ctx.overlay.postMessage(id, {edge});
-        } else if (action === 'dragEnd' && prefs.drag !== 'lock' && data) {
+        } else if (action === 'dragEnd' && appliedDrag === 'free' && data) {
+          if (![data.x, data.y].every(v => Number.isFinite(v) && v >= 0 && v <= 1)) return;
           pos = {x:data.x, y:data.y};
           edge = side(data.x);
-          ctx.storage.set('pos', {x:data.x, y:data.y, edge});
+          ctx.storage.set('pos', {...pos, edge, width:measuredWidth || layout(prefs).width});
           ctx.log.info('位置回执：x=' + data.x + ' y=' + data.y + ' → ' + (edge || '自由'));
           ctx.overlay.postMessage(id, {edge});
         }
@@ -542,11 +592,12 @@ ${monitor}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none}
 html,body,button,svg{width:100%;height:auto;margin:0;padding:0;border:0;overflow:hidden;background:transparent;display:block}
 svg{aspect-ratio:156 / 168}
-body{display:flex;justify-content:center}
-body.left{justify-content:flex-start}body.right{justify-content:flex-end}
-button{position:relative;touch-action:manipulation;outline:0;flex:none;width:var(--size);padding-top:var(--space);container-type:inline-size}
-body.away{visibility:hidden;pointer-events:none}
-body.away *{animation-play-state:paused!important}
+body{display:flex;justify-content:center;-webkit-text-size-adjust:100%}
+button{position:relative;touch-action:manipulation;outline:0;flex:none;width:var(--width);padding-top:var(--space)}
+button>svg{width:var(--size);margin:auto}
+.left button>svg{margin-left:0}.right button>svg{margin-right:0}
+body.pending,body.away{visibility:hidden;pointer-events:none}
+body.pending *,body.away *{animation-play-state:paused!important}
 #figure{transform-origin:78px 77px}
 #lean,#grip{display:none}
 .peek #figure{transform:translate(-35px,6px) rotate(23deg) scale(.92)}
@@ -554,25 +605,25 @@ body.away *{animation-play-state:paused!important}
 .peek #standing,.peek #armR{display:none}
 .peek #head,.peek #earL,.peek #eyes,.peek #tail{animation:none}
 .right .peek #mirror{transform:translateX(156px) scaleX(-1)}
-/* WebView 有最小字号，按 156px 排版后单独映射气泡，避免小尺寸时挤成四行。 */
-#bubble{position:absolute;left:50%;bottom:calc(100% - var(--space) + var(--size)*.034);transform-origin:50% 100%;transform:translateX(-50%) scale(var(--ratio));width:max-content;max-width:156px;border-radius:14px;background:#fffaf7;color:#35223e;font:600 16px/1.14 system-ui,sans-serif;line-break:anywhere;overflow-wrap:anywhere;text-align:center;padding:4px 8px;box-shadow:inset 0 0 0 1.5px #9a6d91;pointer-events:none}
-#bubble.short{font-size:24px}
+#bubble{position:absolute;left:50%;bottom:calc(100% - var(--space) + 6px);transform-origin:50% 100%;transform:translateX(-50%) scale(var(--ratio));width:max-content;max-width:152px;border-radius:18px;background:linear-gradient(#fffdf8,#ffedf3);color:#462f53;font:650 17px/22px system-ui,sans-serif;line-break:anywhere;overflow-wrap:anywhere;text-align:center;padding:5px 7px;box-shadow:inset 0 0 0 1.5px #d7abc6,0 2px 4px #40214d25;pointer-events:none}
+#bubble.short{font-size:21px;line-height:27px;padding:5px 13px}
 #hud{position:absolute;left:0;width:100%;bottom:calc(100% - var(--space) + var(--bubbleSpace));height:var(--hudSpace);display:flex;justify-content:center;align-items:flex-end;overflow:hidden;pointer-events:none}
-#hudInner{width:156px;flex:none;transform:scale(var(--ratio));transform-origin:50% 100%;display:flex;flex-direction:column;align-items:center;gap:2px}
+#hudInner{width:156px;flex:none;transform:scale(var(--ratio));transform-origin:50% 100%;display:flex;flex-direction:column;align-items:center;gap:4px;padding:2px 2px 4px}
 .peek #hud{display:none}
-#status{display:none;max-width:156px;height:22px;padding:0 8px;border-radius:11px;background:rgba(53,34,62,.82);color:#fff;font:600 16px/22px system-ui,sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#status.on{display:block}
-#status .dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#b9b1c6;margin-right:5px;vertical-align:2px}
+#status{display:none;max-width:100%;height:28px;padding:0 10px;border-radius:16px;background:linear-gradient(115deg,#53406b,#372944);box-shadow:inset 0 0 0 1px #ffffff57,0 2px 4px #23133026;color:#fffafc;font:600 17px/28px system-ui,sans-serif;white-space:nowrap;font-variant-numeric:tabular-nums}
+#status.on{display:flex;align-items:center}
+#statusText{overflow:hidden;text-overflow:ellipsis;font-weight:600}
+#status .dot{flex:none;width:8px;height:8px;border-radius:50%;background:#dac5f4;margin-right:6px;box-shadow:0 0 0 3px #ffffff12}
 #status.busy .dot{background:#ffd166;animation:HudPulse 1s ease-in-out infinite}
 #status.ok .dot{background:#7ee0a8}
 #status.err .dot{background:#ff7a90}
 @keyframes HudPulse{50%{opacity:.35}}
-#ticker{display:none;width:156px;height:22px;position:relative;overflow:hidden;border-radius:8px;background:rgba(255,250,247,.94);color:#35223e;box-shadow:inset 0 0 0 1px rgba(154,109,145,.66)}
+#ticker{--tint:#f3ebff;--rim:#bfa5df;display:none;width:100%;height:30px;position:relative;overflow:hidden;border-radius:14px;background:linear-gradient(#fffdfa,var(--tint));color:#352548;box-shadow:inset 0 0 0 1.5px var(--rim),0 2px 4px #36204421}
 #ticker.on{display:block}
-#ticker[data-kind=tool]{background:rgba(255,243,214,.96);box-shadow:inset 0 0 0 1px rgba(214,148,56,.7)}
-#ticker[data-kind=reply]{background:rgba(232,250,246,.96);box-shadow:inset 0 0 0 1px rgba(64,150,142,.7)}
-#tickTrack{position:absolute;left:0;top:0;height:22px;line-height:22px;padding:0 6px;white-space:nowrap;font:600 16px/22px system-ui,sans-serif;will-change:transform}
-#bubble::after{content:'';position:absolute;top:94%;left:45%;width:10%;height:7px;background:#fffaf7;clip-path:polygon(0 0,100% 0,50% 100%)}
+#ticker[data-kind=tool]{--tint:#ffedcd;--rim:#e5b671;color:#653c13}
+#ticker[data-kind=reply]{--tint:#d7f8eb;--rim:#7dcbb9;color:#164d46}
+#tickTrack{position:absolute;left:0;top:0;width:max-content;min-width:100%;height:30px;padding:0 10px;white-space:nowrap;text-align:center;font:600 18px/30px system-ui,sans-serif;will-change:transform}
+#bubble::after{content:'';position:absolute;left:50%;bottom:-4px;width:9px;height:9px;background:#ffedf3;border:solid #d7abc6;border-width:0 1.5px 1.5px 0;transform:translateX(-50%) rotate(45deg);border-radius:0 0 3px}
 #bubble:empty{display:none}
 .stillTail #tail,.stillEars #earL,.stillEyes #eyes{animation:none}
 #sleepy,.nap #eyes,.stretch #eyes{display:none}
@@ -634,7 +685,7 @@ body.away *{animation-play-state:paused!important}
 @keyframes shine{to{transform:scale(.78);opacity:.55}}
 @keyframes nuzzle{from{transform:rotate(-5deg)}to{transform:rotate(6deg) translateY(2px)}}
 @keyframes love{0%{transform:scale(.3);opacity:0}22%{transform:scale(1.12);opacity:1}75%{opacity:1}100%{transform:translateY(-16px) scale(.8);opacity:0}}
-</style></head><body><button class="idle" aria-label="米栗"><span id="bubble"></span><span id="hud"><span id="hudInner"><span id="status"><i class="dot"></i><b id="statusText"></b></span><span id="ticker"><span id="tickTrack"></span></span></span></span>
+</style></head><body class="pending"><button class="idle" aria-label="米栗"><span id="bubble"></span><span id="hud"><span id="hudInner"><span id="status"><i class="dot"></i><b id="statusText"></b></span><span id="ticker"><span id="tickTrack"></span></span></span></span>
 <svg viewBox="0 0 156 168" xmlns="http://www.w3.org/2000/svg" fill="none" stroke="#35223e" stroke-width="3" stroke-linejoin="round" stroke-linecap="round">
 <defs>
  <linearGradient id="fur" x2="0" y2="1"><stop stop-color="#816698"/><stop offset=".52" stop-color="#584373"/><stop offset="1" stop-color="#3a2a56"/></linearGradient>
@@ -771,16 +822,14 @@ const tickTrack = document.getElementById('tickTrack');
 let prefs = ${encode(prefs)}, task = 'idle', until = 0, action = '', paused = false;
 const working = ['thinking','reading','typing'];
 let napTimer, moveTimer, actionTimer, bubbleTimer, taskTimer, tapTimer, holdUntil = 0;
-let dock = ${encode(edge)}, press;
+let dock = '', press, box = ${encode(layout(prefs))};
 function resize(size) {
-  const bubbleSpace = prefs.bubbles ? Math.ceil(size*.34) : 0;
-  const hudRows = (prefs.status ? 22 : 0) + (prefs.ticker ? 22 : 0) + (prefs.status && prefs.ticker ? 2 : 0);
-  const hudSpace = hudRows ? Math.ceil(size * hudRows / 156) : 0;
   cat.style.setProperty('--size', size+'px');
-  cat.style.setProperty('--space', (bubbleSpace + hudSpace)+'px');
-  cat.style.setProperty('--bubbleSpace', bubbleSpace+'px');
-  cat.style.setProperty('--hudSpace', hudSpace+'px');
-  cat.style.setProperty('--ratio', size/156);
+  cat.style.setProperty('--width', box.width+'px');
+  cat.style.setProperty('--space', (box.bubble + box.hud)+'px');
+  cat.style.setProperty('--bubbleSpace', box.bubble+'px');
+  cat.style.setProperty('--hudSpace', box.hud+'px');
+  cat.style.setProperty('--ratio', box.width/156);
   applyHud();
 }
 function dockAt(next) {
@@ -806,11 +855,12 @@ function visibility(inBackground) {
   if (hide) stopTick();
   else applyHud();
 }
+
 cat.addEventListener('pointerdown',e=>{press={x:e.screenX,y:e.screenY}});
 cat.addEventListener('pointermove',e=>{
-  if (press && prefs.drag === 'free' && Math.hypot(e.screenX-press.x,e.screenY-press.y)>6) cat.classList.remove('peek');
+  if (press && '${prefs.drag}' === 'free' && dock && Math.hypot(e.screenX-press.x,e.screenY-press.y)>6) dockAt('');
 });
-function release(){press=null;cat.classList.toggle('peek',!!dock)}
+function release(){press=null}
 cat.addEventListener('pointercancel',release);
 cat.addEventListener('pointerup',release);
 function say(text) {
@@ -844,7 +894,7 @@ function applyHud() {
   startTick();
 }
 function tickHidden() {
-  return paused || document.body.classList.contains('away') || cat.classList.contains('peek');
+  return paused || document.body.classList.contains('pending') || document.body.classList.contains('away') || cat.classList.contains('peek');
 }
 function startTick() {
   if (tickRaf || tickHidden()) return;
@@ -941,21 +991,66 @@ function applyMood(data) {
   draw();
   if (action !== 'nap') idle();
 }
+// 宿主重建 WebView 时旧页面可能尚未卸载，只有收到当前页面的回执才显示。
+const view = Date.now() * 1000 + Math.floor(Math.random() * 1000);
+function newer(a, b) { return Number(a) > Number(b); }
+let connected = false, detached = false, lastAck = 0, retry;
 function report() {
+  clearTimeout(retry);
+  if (detached || paused) return;
+  if (!window.Aimini || typeof window.Aimini.onMessage !== 'function' || typeof window.Aimini.action !== 'function') {
+    retry = setTimeout(report, 500);
+    return;
+  }
+  if (!connected) {
+    window.Aimini.onMessage(receive);
+    connected = true;
+  }
   const r = cat.getBoundingClientRect();
-  if (window.Aimini) window.Aimini.action('paint', {width:Math.round(r.width),height:Math.round(r.height),viewport:window.innerHeight,screenDp:screen.width,visible:document.visibilityState});
+  window.Aimini.action('paint', {view,width:Math.round(r.width),height:Math.round(r.height),viewport:window.innerHeight,screenDp:screen.width,visible:document.visibilityState});
 }
-dockAt(dock);
-applyMood({mood:'idle'});
-visibility(false);
-if (window.Aimini) window.Aimini.onMessage(data=>{
-  if (!data) return;
-  if (data.size) resize(data.size);
+function receive(data) {
+  if (!data || detached) return;
+  if (data.owner !== undefined) {
+    if (data.owner !== view) {
+      if (data.owner && newer(data.owner, view)) { detached = true; stopTick(); document.body.classList.add('pending'); return; }
+      document.body.classList.add('pending');
+      stopTick();
+      return;
+    }
+    lastAck = Date.now();
+    document.body.classList.remove('pending');
+  }
+  const resized = data.box && data.box.width !== box.width;
+  if (data.box) box = data.box;
   if (typeof data.edge==='string') dockAt(data.edge);
   if (data.mood) applyMood(data);
   if (typeof data.inBackground==='boolean') visibility(data.inBackground);
   if (data.hud) { hud = data.hud; applyHud(); }
+  if (resized) requestAnimationFrame(report);
+}
+dockAt('');
+applyMood({mood:'idle'});
+visibility(false);
+window.addEventListener('pagehide', () => {
+  detached = true;
+  clearTimeout(retry);
+  document.body.classList.add('pending');
+  stopTick();
+  if (connected) window.Aimini.action('release', {view});
 });
+window.addEventListener('pageshow', () => {
+  if (!detached) return;
+  detached = false;
+  report();
+});
+setInterval(() => {
+  if (!connected || paused || detached) return;
+  if (Date.now() - lastAck >= 8000) {
+    document.body.classList.add('pending');
+    report();
+  } else window.Aimini.action('checkView', {view});
+}, 4000);
 window.addEventListener('aimini:visibility', e => {
   paused = e.detail.visible === false;
   cat.classList.toggle('paused', paused);
@@ -964,7 +1059,7 @@ window.addEventListener('aimini:visibility', e => {
   applyHud();
   requestAnimationFrame(report);
 });
-window.addEventListener('orientationchange',()=>setTimeout(report,350));
+window.addEventListener('orientationchange',()=>{dockAt('');setTimeout(report,350)});
 requestAnimationFrame(() => requestAnimationFrame(report));
 function gesture(kind) {
   if (kind === 'settings') window.Aimini.action('settings', {});
