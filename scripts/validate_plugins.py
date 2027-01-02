@@ -43,6 +43,7 @@ ALLOWED_PERMISSIONS = {
     "channel",
     "cron",
     "network",
+    "net.server",
     "http",
     "shell",
     "fs",
