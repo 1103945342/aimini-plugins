@@ -1,12 +1,12 @@
 {
   "version": 1,
   "name": "AIiMini Plugin Market",
-  "updatedAt": "2027-01-01",
+  "updatedAt": "2027-01-02",
   "plugins": [
     {
       "id": "mimi-cat",
       "name": "米栗 · 猫耳桌宠",
-      "version": "1.6.0",
+      "version": "1.6.2",
       "category": "",
       "icon": "layers",
       "summary": "轻点摸头，双击或输入 /mili 设置，调整米栗的外观、行为、手势与气泡；显示运行状态，滚动展示思考、命令与回复内容。/mili 检查悬浮状态。",
